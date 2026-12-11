@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Мои серии</title>
+<!-- Официальный скрипт Telegram: связывает страничку с приложением -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  /* Цвета берём из темы Telegram, после запятой запасные для обычного браузера */
+  body { margin: 0; padding: 16px; font: 16px/1.4 system-ui, sans-serif;
+         background: var(--tg-theme-bg-color, #17212b); color: var(--tg-theme-text-color, #f5f5f5); }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .hint { color: var(--tg-theme-hint-color, #8a9bab); font-size: 14px; margin: 0 0 12px; }
+  .card { display: flex; gap: 12px; align-items: center; justify-content: space-between;
+          background: var(--tg-theme-secondary-bg-color, #232e3c); border-radius: 12px; padding: 12px; margin-bottom: 8px; }
+  button { border: 0; border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; white-space: nowrap;
+           background: var(--tg-theme-button-color, #5288c1); color: var(--tg-theme-button-text-color, #fff); }
+  button.drop { background: transparent; color: var(--tg-theme-destructive-text-color, #ec7063); }
+  form { display: flex; gap: 8px; margin-bottom: 12px; }
+  input { flex: 1; min-width: 0; border: 0; border-radius: 8px; padding: 10px; font: inherit;
+          background: var(--tg-theme-secondary-bg-color, #232e3c); color: inherit; }
+</style>
+</head>
+<body>
+<h1>📺 Мои серии</h1>
+<p class="hint" id="status">Загружаю…</p>
+
+<!-- Поиск виден только в живом режиме -->
+<form id="search" hidden>
+  <input id="query" placeholder="Название аниме" maxlength="100" autocomplete="off">
+  <button>Найти</button>
+</form>
+<div id="found"></div>
+<div id="list"></div>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+const params = new URLSearchParams(location.hash.slice(1));   // всё после # на сервер не уходит
+const signature = (tg && tg.initData) || "";                  // подпись Telegram: "это правда я"
+const DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+let live = false;      // true: общаемся с ноутбуком напрямую
+let titles = [];
+
+// Список, который бот вписал в адрес: [id, название, день, выходит?, последняя серия]
+function snapshot() {
+  try {
+    const bytes = Uint8Array.from(atob(params.get("d").replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch { return null; }
+}
+
+// Адрес сервера разрешаем только свой: туннель Cloudflare или проверка на этом же компьютере
+function apiAddress() {
+  if (["127.0.0.1", "localhost"].includes(location.hostname)) return location.origin;
+  const api = params.get("api") || "";
+  return /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(api) ? api : "";
+}
+
+async function ask(path, body) {
+  const response = await fetch(apiAddress() + path, {
+    method: body ? "POST" : "GET",
+    headers: { "Content-Type": "application/json", "X-Init-Data": signature },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(response.status);
+  return response.json();
+}
+
+// Названия вставляем только как текст (textContent), чтобы чужой HTML не выполнился
+function card(title, note, label, css, action) {
+  const box = document.createElement("div"); box.className = "card";
+  const text = document.createElement("div");
+  const name = document.createElement("div"); name.textContent = title;
+  const small = document.createElement("div"); small.className = "hint"; small.style.margin = 0; small.textContent = note;
+  text.append(name, small); box.append(text);
+  if (label) {
+    const button = document.createElement("button");
+    button.textContent = label; button.className = css; button.onclick = action;
+    box.append(button);
+  }
+  return box;
+}
+
+function show(status) {
+  document.getElementById("status").textContent = status;
+  const list = document.getElementById("list");
+  list.replaceChildren();
+  const order = t => (t[3] ? DAYS.indexOf(t[2]) : 99);   // сначала выходящие, по дням недели
+  for (const t of [...titles].sort((a, b) => order(a) - order(b))) {
+    const note = (t[3] ? (t[2] || "выходит") : "завершён") + " · серия " + t[4];
+    const canDrop = live || (tg && !signature);          // без сервера убрать можно только из нижней кнопки
+    list.append(card(t[1], note, canDrop ? "Убрать" : "", "drop", () => drop(t[0])));
+  }
+  if (!titles.length) list.append(card("Пока пусто", "Напиши боту название аниме", "", "", null));
+}
+
+async function drop(id) {
+  if (!live) return tg.sendData(JSON.stringify({ drop: id }));   // отдаём боту, приложение закроется
+  try { titles = (await ask("/api/drop", { id })).titles; show("⚡ Живой режим"); }
+  catch { show("Не получилось. Проверь, запущен ли бот."); }
+}
+
+document.getElementById("search").onsubmit = async event => {
+  event.preventDefault();
+  const found = document.getElementById("found");
+  const q = document.getElementById("query").value.trim();
+  if (!q) return;
+  found.replaceChildren(card("Ищу…", "", "", "", null));
+  try {
+    const results = (await ask("/api/search", { q })).results;
+    found.replaceChildren(...results.map(r => card(r.name, String(r.year || ""), "Следить", "", async () => {
+      try { titles = (await ask("/api/add", { id: r.id })).titles; found.replaceChildren(); show("⚡ Живой режим"); }
+      catch { show("Не получилось добавить."); }
+    })));
+    if (!results.length) found.replaceChildren(card("Не нашёл", "", "", "", null));
+  } catch { found.replaceChildren(card("Поиск не отвечает", "", "", "", null)); }
+};
+
+async function start() {
+  if (tg) { tg.ready(); tg.expand(); }
+  titles = snapshot() || [];
+  if (signature && apiAddress()) {
+    try {
+      titles = (await ask("/api/list")).titles;
+      live = true;
+      document.getElementById("search").hidden = false;
+      return show("⚡ Живой режим");
+    } catch { /* туннель не отвечает: показываем то, что бот вписал в адрес */ }
+  }
+  if (!snapshot()) return show("Открой приложение кнопкой из чата с ботом.");
+  show(signature ? "Ноутбук не отвечает. Убрать аниме можно кнопкой внизу чата." : "Список на момент открытия");
+}
+start();
+</script>
+</body>
+</html>
