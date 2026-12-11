@@ -65,6 +65,14 @@
   .day-card .poster { width: 100%; height: 100%; margin: 0; border-radius: 0; font-size: 50px; }
   @keyframes flip { from { transform: rotateY(90deg); } to { transform: rotateY(0); } }
   .center { text-align: center; margin-bottom: 16px; }
+  .strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 14px; }
+  .tile { flex: none; width: 108px; cursor: pointer; font-size: 12px; line-height: 1.3; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+  .grid .tile { width: auto; min-width: 0; }
+  .tile .poster { width: 100%; height: auto; aspect-ratio: 7 / 10; margin-bottom: 4px; border-radius: 10px; }
+  .tile div:not(.poster) { overflow: hidden; max-height: 2.6em; }
+  .desc { white-space: pre-line; font-size: 14px; color: var(--hint); }
+  select.wide { width: 100%; margin-bottom: 10px; }
 </style>
 </head>
 <body>
@@ -79,10 +87,11 @@ const signature = (tg && tg.initData) || "";                  // подпись 
 const DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const SITE = "https://anilibria.top";
 // Значки меню нарисованы линиями (свои, не картинки)
+const API = SITE + "/api/v1/";   // открытый API AniLibria: каталог берём прямо оттуда
 const TABS = [["home", '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/>', "Сегодня"],
+              ["catalog", '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/>', "Каталог"],
               ["mine", '<rect x="3" y="7" width="18" height="14" rx="3"/><path d="M8 3l4 4 4-4"/>', "Мои"],
-              ["fresh", '<path d="M6 10a6 6 0 0112 0c0 6 2 7 2 7H4s2-1 2-7M10 21h4"/>', "Новое"],
-              ["find", '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>', "Поиск"]];
+              ["fresh", '<path d="M6 10a6 6 0 0112 0c0 6 2 7 2 7H4s2-1 2-7M10 21h4"/>', "Новое"]];
 let opened = false;   // перевернута ли карточка дня
 
 // Сколько дней подряд открывали приложение (хранится только на этом телефоне)
@@ -99,7 +108,11 @@ const word = n => n % 10 === 1 && n % 100 !== 11 ? "день" : n % 10 >= 2 && n
 
 let live = false;   // true: общаемся с ноутбуком напрямую
 let data = { titles: [], unwatched: [], quiet: "23-8", minutes: 30, checked: 0 };
-let tab = "home", day = (new Date().getDay() + 6) % 7, openId = null, filter = "all", byName = false, query = "", results = [];
+let tab = "home", day = (new Date().getDay() + 6) % 7, openId = null, filter = "all", byName = false, query = "";
+let other = null;                                            // открытое аниме из каталога
+let popular = null;                                          // популярное из того, что выходит
+let genres = [];
+const catalog = { sort: "RATING_DESC", genre: "", items: [], page: 0, pages: 1, loading: false, error: false };
 
 // Строка списка от бота: [id, название, день, выходит?, последняя серия, обложка, адрес]
 function snapshot() {
@@ -172,6 +185,71 @@ async function drop(t) {
   act("/api/drop", { id: t[0] }, "Убрал");
 }
 
+// ---------- Каталог AniLibria ----------
+async function aniGet(path) {
+  const response = await fetch(API + path, { signal: AbortSignal.timeout(20000) });
+  if (!response.ok) throw new Error(response.status);
+  return response.json();
+}
+// приводим ответ к простому виду; 18+ не показываем
+const clean = list => list.filter(r => !(r.age_rating && r.age_rating.value === "R18_PLUS")).map(r => ({
+  id: String(r.id), name: r.name.main, year: r.year || "", alias: r.alias || "", ongoing: r.is_ongoing,
+  poster: (r.poster && (r.poster.preview || r.poster.src)) || "", desc: r.description || "",
+  fans: r.added_in_users_favorites || 0 }));
+
+async function loadPopular() {
+  if (popular) return;
+  popular = [];
+  try {
+    const answer = await aniGet("anime/catalog/releases?limit=50&f%5Bpublish_statuses%5D=IS_ONGOING");
+    popular = clean(answer.data).sort((a, b) => b.fans - a.fans).slice(0, 12);
+  } catch { popular = null; return; }
+  render();
+}
+
+// more = true: подгрузить следующую страницу, иначе начать заново
+async function loadCatalog(more) {
+  const page = more ? catalog.page + 1 : 1;
+  const request = (catalog.request || 0) + 1;
+  Object.assign(catalog, { request, loading: true, error: false }, more ? {} : { items: [], page: 0 });
+  render();
+  try {
+    let list, pages = 1;
+    if (query) list = await aniGet("app/search/releases?query=" + encodeURIComponent(query));
+    else {
+      const answer = await aniGet(`anime/catalog/releases?limit=24&page=${page}&f%5Bsorting%5D=${catalog.sort}`
+        + (catalog.genre ? `&f%5Bgenres%5D=${Number(catalog.genre)}` : ""));
+      list = answer.data; pages = answer.meta.pagination.total_pages;
+    }
+    if (request !== catalog.request) return;   // пока ждали, выбрали другой фильтр
+    Object.assign(catalog, { items: [...catalog.items, ...clean(list)], page, pages });
+  } catch { if (request !== catalog.request) return; catalog.error = true; }
+  catalog.loading = false;
+  render();
+}
+
+async function loadGenres() {
+  try { genres = await aniGet("anime/catalog/references/genres"); render(); } catch { /* без жанров тоже можно */ }
+}
+
+const show = item => { other = item; openId = null; render(); scrollTo(0, 0); };
+const tile = item => el("div", { className: "tile", onclick: () => show(item) },
+  poster(item.poster), el("div", { textContent: item.name }));
+
+// Страничка аниме из каталога
+function preview(box, item) {
+  const mine = data.titles.find(t => String(t[0]) === item.id);
+  box.append(button("‹ Назад", "soft", () => { other = null; render(); }), el("p"), poster(item.poster, true),
+    el("h1", { textContent: item.name }), hint([item.year, item.ongoing ? "выходит" : ""].filter(Boolean).join(" · ")), el("p"));
+  if (mine) box.append(hint("✓ Уже в твоём списке"), el("p"));
+  else if (live) box.append(button("+ Следить", "wide", () => act("/api/add", { id: Number(item.id) }, "Добавил")));
+  else if (tg && !signature) box.append(button("+ Следить", "wide", () => tg.sendData(JSON.stringify({ add: Number(item.id) }))));
+  else box.append(hint("Добавить можно в живом режиме или из кнопки внизу чата."), el("p"));
+  const link = watchLink(item.alias);
+  if (link) box.append(button("▶ Смотреть на AniLibria", "soft wide", () => openSite(link)));
+  if (item.desc) box.append(el("p", { className: "desc", textContent: item.desc }));
+}
+
 // ---------- Страницы ----------
 const pages = {
   mine(box) {
@@ -184,7 +262,7 @@ const pages = {
     const list = data.titles.filter(t => filter === "all" || (filter === "on") === Boolean(t[3]))
       .sort((a, b) => byName ? a[1].localeCompare(b[1], "ru") : dayOrder(a) - dayOrder(b));
     box.append(...list.map(titleCard));
-    if (!list.length) box.append(hint("Здесь пока пусто. Добавь аниме во вкладке «Поиск» или напиши название боту."));
+    if (!list.length) box.append(hint("Здесь пока пусто. Добавь аниме во вкладке «Каталог» или напиши название боту."));
   },
 
   home(box) {
@@ -192,27 +270,29 @@ const pages = {
     const user = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
     const hour = new Date().getHours(), today = (new Date().getDay() + 6) % 7;
     const hello = hour < 5 ? "Не спится" : hour < 12 ? "Доброе утро" : hour < 18 ? "Добрый день" : "Добрый вечер";
-    const go = key => () => { tab = key; render(); scrollTo(0, 0); };
+    const go = key => () => { tab = key; other = null; render(); scrollTo(0, 0); };
     const avatar = /^https:\/\//.test(user.photo_url || "") ? el("img", { className: "avatar", src: user.photo_url, alt: "" })
       : el("div", { className: "avatar", textContent: (user.first_name || "★").slice(0, 1) });
     box.append(el("div", { className: "top" }, avatar,
-      button("+ Добавить", "pill", go("find")),
+      button("+ Добавить", "pill", go("catalog")),
       button("🔔 " + data.unwatched.length, "pill hot", go("fresh")),
       button("⚙", "pill", go("set"))));
     box.append(el("div", { className: "greet", textContent: hello + (user.first_name ? ", " + user.first_name : "") + (hour < 5 ? "?" : "") }));
     const days = streak();
     box.append(el("div", { className: "streak" }, el("b", { textContent: `${days} ${word(days)} подряд` }), " • ты заглянул сегодня"));
 
-    // Аниме дня: сначала из тех, что выходят сегодня, иначе из всего списка
     const onDay = index => data.titles.filter(t => t[3] && t[2] === DAYS[index]);
-    const pool = onDay(today).length ? onDay(today) : data.titles;
+    // Аниме дня: из популярного, чтобы находить новое
+    const fresh = (popular || []).filter(item => !data.titles.some(t => String(t[0]) === item.id));
+    const pool = fresh.length ? fresh : popular || [];
     if (pool.length) {
       const pick = pool[Math.floor(Date.now() / 86400000) % pool.length];
       const card = el("button", { className: "day-card " + (opened ? "open" : "back"),
-        onclick: () => { if (opened) openId = pick[0]; else opened = true; render(); } });
-      card.append(opened ? poster(pick[5]) : "▶");
+        onclick: () => { if (opened) show(pick); else { opened = true; render(); } } });
+      card.append(opened ? poster(pick.poster) : "▶");
       box.append(el("div", { className: "label", textContent: "Аниме дня" }), card,
-        el("div", { className: "center hint", textContent: opened ? pick[1] : "Коснись, чтобы открыть" }));
+        el("div", { className: "center hint", textContent: opened ? pick.name : "Коснись, чтобы открыть" }));
+      box.append(el("h2", { textContent: "🔥 Популярное сейчас" }), el("div", { className: "strip" }, ...popular.map(tile)));
     }
 
     box.append(el("div", { className: "days" }, ...["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((short, i) =>
@@ -235,25 +315,26 @@ const pages = {
     else box.append(hint("Всё посмотрено 👌"));
   },
 
-  find(box) {
-    box.append(el("h1", { textContent: "🔍 Поиск" }));
-    if (!live) return box.append(hint("Поиск работает в живом режиме. Или просто напиши название боту."));
+  catalog(box) {
+    box.append(el("h1", { textContent: "🗂 Каталог" }));
     const input = el("input", { placeholder: "Название аниме", maxLength: 100, value: query });
-    box.append(el("form", { className: "row", onsubmit: async event => {
-      event.preventDefault();
-      query = input.value.trim();
-      if (!query) return;
-      status("Ищу…");
-      try { results = (await ask("/api/search", { q: query })).results; status(results.length ? "⚡ Живой режим" : "Ничего не нашёл"); }
-      catch { status("Поиск не отвечает"); }
-      render();
-    } }, input, el("button", { textContent: "Найти" })));
-    for (const r of results) {
-      const added = data.titles.some(t => String(t[0]) === String(r.id));
-      const info = el("div", { className: "info" }, el("div", { textContent: r.name }), hint(String(r.year || "")));
-      box.append(el("div", { className: "card" }, poster(r.poster), info,
-        added ? hint("✓ слежу") : button("+ Следить", "", () => act("/api/add", { id: r.id }, "Добавил"))));
+    box.append(el("form", { className: "row", onsubmit: event => { event.preventDefault(); query = input.value.trim(); loadCatalog(); } },
+      input, el("button", { textContent: "Найти" })));
+    if (query) box.append(button("✕ Сбросить поиск", "soft wide", () => { query = ""; loadCatalog(); }));
+    else {
+      const chips = el("div", { className: "row" });
+      for (const [key, text] of [["RATING_DESC", "По рейтингу"], ["FRESH_AT_DESC", "Обновления"], ["YEAR_DESC", "Новинки"]])
+        chips.append(button(text, "soft" + (catalog.sort === key ? " on" : ""), () => { catalog.sort = key; loadCatalog(); }));
+      const select = el("select", { className: "wide", onchange: () => { catalog.genre = select.value; loadCatalog(); } },
+        el("option", { value: "", textContent: "Все жанры" }),
+        ...genres.map(g => el("option", { value: g.id, textContent: g.name, selected: String(g.id) === catalog.genre })));
+      box.append(chips, select);
     }
+    box.append(el("div", { className: "grid" }, ...catalog.items.map(tile)));
+    if (catalog.loading) box.append(hint("Загружаю…"));
+    else if (catalog.error) box.append(hint("AniLibria не отвечает."), button("Повторить", "wide", () => loadCatalog()));
+    else if (!catalog.items.length) box.append(hint("Ничего не нашлось."));
+    else if (catalog.page < catalog.pages) box.append(button("Показать ещё", "soft wide", () => loadCatalog(true)));
   },
 
   set(box) {
@@ -287,10 +368,11 @@ function render() {
   const box = document.getElementById("page");
   box.replaceChildren();
   const chosen = data.titles.find(t => t[0] === openId);
-  if (chosen) details(box, chosen); else pages[tab](box);
+  if (other) preview(box, other); else if (chosen) details(box, chosen); else pages[tab](box);
+  if (tab === "catalog" && !catalog.page && !catalog.loading && !catalog.error) { loadGenres(); loadCatalog(); }
   const nav = document.getElementById("tabs");
   nav.replaceChildren(...TABS.map(([key, icon, text]) => {
-    const item = el("button", { className: key === tab ? "on" : "", onclick: () => { tab = key; openId = null; render(); scrollTo(0, 0); } });
+    const item = el("button", { className: key === tab ? "on" : "", onclick: () => { tab = key; openId = null; other = null; render(); scrollTo(0, 0); } });
     item.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg>`;   // только наши значки из TABS
     item.append(text);
     return item;
@@ -304,6 +386,7 @@ async function start() {
   }
   data.titles = snapshot() || [];
   render();
+  loadPopular();
   if (signature && apiAddress()) {
     try { data = await ask("/api/list"); live = true; status("⚡ Живой режим"); return render(); }
     catch { /* туннель не отвечает: показываем то, что бот вписал в адрес */ }
