@@ -113,7 +113,7 @@ function keep(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* память телефона недоступна */ }
 }
 const prefs = Object.assign({ color: "red", big: false, last: null, history: [], score: 0, best: 0,
-  level: "normal", source: "random", seen: [], frames: [],
+  level: "normal", source: "random", seen: [], frames: [], removed: [],
   filters: { sort: "RATING_DESC", genres: [], year: "", season: "", status: "" } }, stored("prefs", {}));
 const savePrefs = () => keep("prefs", prefs);
 function theme() {
@@ -140,7 +140,8 @@ function snapshot() {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch { return null; }
 }
-const mine = () => data.titles.map(r => ({ id: String(r[0]), name: r[1], day: r[2], ongoing: r[3], last: r[4],
+// в обычном режиме список берётся из старой кнопки, поэтому убранное прячем сами
+const mine = () => data.titles.filter(r => live || !prefs.removed.includes(String(r[0]))).map(r => ({ id: String(r[0]), name: r[1], day: r[2], ongoing: r[3], last: r[4],
   poster: r[5] || "", alias: r[6] || "", folder: (r[7] || {}).f || "watching", seen: (r[7] || {}).s || 0,
   rating: (r[7] || {}).r || 0, pinned: Boolean((r[7] || {}).p), total: (r[7] || {}).t || 0 }));
 const findMine = id => mine().find(t => t.id === String(id));
@@ -218,7 +219,8 @@ const skeletons = count => Array.from({ length: count }, () => el("div", { class
 
 function show(item) {
   view = { kind: "anime", item, all: false, episodes: false };
-  prefs.last = { id: item.id, name: item.name, poster: item.poster, alias: item.alias, ongoing: item.ongoing };
+  prefs.last = { id: item.id, name: item.name, poster: item.poster, alias: item.alias, ongoing: item.ongoing,
+                 followed: Boolean(findMine(item.id)) };
   savePrefs(); render(); scrollTo(0, 0);
   loadRelease(item.id);
 }
@@ -373,12 +375,19 @@ async function nextRound() {
 // ---------- Мои пометки и действия ----------
 const edit = (t, change, done) => act("/api/edit", { id: Number(t.id), ...change }, done || "Сохранил");
 function follow(item) {
+  prefs.removed = prefs.removed.filter(id => id !== item.id);
+  if (prefs.last && prefs.last.id === item.id) prefs.last.followed = true;
+  savePrefs();
   if (live) return act("/api/add", { id: Number(item.id) }, "Добавил");
   tg.sendData(JSON.stringify({ add: Number(item.id) }));   // бот добавит, приложение закроется
 }
 async function drop(t) {
   const sure = await new Promise(ok => since("6.2") ? tg.showConfirm(`Убрать «${t.name}»?`, ok) : ok(window.confirm(`Убрать «${t.name}»?`)));
   if (!sure) return;
+  if (prefs.last && prefs.last.id === t.id) prefs.last = null;   // убираем и из «Продолжить»
+  prefs.removed = [...prefs.removed, t.id].slice(-100);
+  game = null;
+  savePrefs();
   if (!live) return tg.sendData(JSON.stringify({ drop: Number(t.id) }));
   view = null;
   act("/api/drop", { id: Number(t.id) }, "Убрал");
@@ -413,8 +422,12 @@ const pages = {
     const days = streak();
     box.append(el("div", { className: "streak" }, el("b", { textContent: `${days} ${word(days)} подряд` }), " • ты заглянул сегодня"));
 
-    if (prefs.last) box.append(el("div", { className: "card tap", onclick: () => show(findMine(prefs.last.id) || prefs.last) },
-      poster(prefs.last.poster), el("div", { className: "info" }, hint("Продолжить"), el("div", { textContent: prefs.last.name }))));
+    // «Продолжить»: прячем, если аниме было в списке, а потом его убрали
+    const last = prefs.last;
+    if (last && last.followed !== undefined && (!last.followed || findMine(last.id)))
+      box.append(el("div", { className: "card tap", onclick: () => show(findMine(last.id) || last) },
+        poster(last.poster), el("div", { className: "info" }, hint("Продолжить"), el("div", { textContent: last.name })),
+        button("✕", "red", event => { event.stopPropagation(); prefs.last = null; savePrefs(); render(); })));
 
     // Аниме дня: из популярного, чтобы находить новое
     const unknown = (popular || []).filter(item => !findMine(item.id));
@@ -677,7 +690,7 @@ async function start() {
   render();
   loadPopular();
   if (signature && apiAddress()) {
-    try { data = await ask("/api/list"); live = true; status("⚡ Живой режим"); return render(); }
+    try { data = await ask("/api/list"); live = true; prefs.removed = []; savePrefs(); status("⚡ Живой режим"); return render(); }
     catch { /* туннель не отвечает: показываем то, что бот вписал в адрес */ }
   }
   if (!snapshot()) return status("Открой приложение кнопкой из чата с ботом.");
