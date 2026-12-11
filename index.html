@@ -8,14 +8,20 @@
 <!-- Официальный скрипт Telegram: связывает страничку с приложением -->
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-  /* Цвета берём из темы Telegram, после запятой запасные для обычного браузера */
-  :root { --bg: var(--tg-theme-bg-color, #17212b); --card: var(--tg-theme-secondary-bg-color, #232e3c);
-          --text: var(--tg-theme-text-color, #f5f5f5); --hint: var(--tg-theme-hint-color, #8a9bab);
-          --accent: var(--tg-theme-button-color, #5288c1); --on: var(--tg-theme-button-text-color, #fff);
-          --red: var(--tg-theme-destructive-text-color, #ec7063); }
+  /* Свой тёмно-красный стиль, не зависит от темы Telegram */
+  :root { --bg: #121012; --card: #1e1a1d; --text: #f4efef; --hint: #9d9196;
+          --accent: #d6293a; --on: #fff; --red: #ff6b75; }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 16px 16px 84px; font: 16px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); }
-  h1 { font-size: 22px; margin: 0 0 4px; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  h1::after { content: ""; display: block; width: 42px; height: 3px; border-radius: 2px; background: var(--accent); margin-top: 6px; }
+  .hello { background: linear-gradient(135deg, #d6293a, #7c1220); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+  .hello b { display: block; font-size: 22px; }
+  .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 12px; }
+  .days button { padding: 8px 0; font-size: 13px; background: var(--card); color: var(--hint); }
+  .days button.today { box-shadow: inset 0 0 0 1px var(--accent); color: var(--text); }
+  .days button.on { background: var(--accent); color: var(--on); }
+  .days small { display: block; font-size: 10px; min-height: 14px; }
   h2 { font-size: 15px; margin: 16px 0 8px; color: var(--accent); }
   .hint { color: var(--hint); font-size: 13px; }
   .card { display: flex; gap: 12px; align-items: center; background: var(--card); border-radius: 12px; padding: 10px; margin-bottom: 8px; }
@@ -33,10 +39,32 @@
   .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 12px; }
   .row button.on { background: var(--accent); color: var(--on); }
   input { flex: 1; min-width: 0; border: 0; border-radius: 8px; padding: 10px; font: inherit; background: var(--card); color: inherit; }
-  nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); padding: 6px 4px; }
-  nav button { flex: 1; background: transparent; color: var(--hint); font-size: 11px; padding: 4px 0; }
-  nav button span { display: block; font-size: 20px; }
-  nav button.on { color: var(--accent); }
+  /* Фон: мягкое красное свечение и тонкие круги */
+  body { padding-bottom: 110px; background: radial-gradient(circle at 50% 38%, rgba(214,41,58,.16), transparent 60%),
+         repeating-radial-gradient(circle at 50% 38%, transparent 0 69px, rgba(255,255,255,.035) 70px 71px), var(--bg); background-attachment: fixed; }
+  /* Плавающее меню снизу */
+  nav { position: fixed; left: 12px; right: 12px; bottom: 14px; display: flex; gap: 4px; padding: 6px;
+        background: rgba(30,26,29,.94); border: 1px solid rgba(255,255,255,.1); border-radius: 30px; }
+  nav button { flex: 1; background: transparent; color: var(--hint); font-size: 11px; padding: 7px 0; border-radius: 22px; }
+  nav button svg { display: block; margin: 0 auto 2px; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  nav button.on { color: #ff8a93; background: rgba(214,41,58,.18); }
+  /* Шапка: аватар и кнопки-таблетки */
+  .top { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; border: 2px solid var(--accent); background: var(--card);
+            display: flex; align-items: center; justify-content: center; font-weight: 700; margin-right: auto; }
+  .pill { border-radius: 20px; border: 1px solid rgba(255,255,255,.12); background: var(--card); color: var(--text); font-size: 13px; font-weight: 600; }
+  .pill.hot { background: linear-gradient(135deg, #ff5a68, #a5121f); border: 0; }
+  .greet { font: 30px/1.15 Georgia, "Times New Roman", serif; margin: 0 0 6px; }
+  .streak { font-size: 14px; color: var(--hint); margin-bottom: 14px; } .streak b { color: #ff8a93; }
+  /* Карточка дня */
+  .label { text-align: center; font: 17px Georgia, serif; letter-spacing: 3px; text-transform: uppercase; color: #ff8a93; margin-bottom: 8px; }
+  .day-card { display: block; width: 180px; height: 258px; margin: 0 auto 8px; padding: 0; border-radius: 14px; overflow: hidden;
+              border: 2px solid rgba(255,138,147,.55); box-shadow: 0 0 34px rgba(214,41,58,.35); position: relative; }
+  .day-card.back { background: repeating-linear-gradient(45deg, #4a0b14 0 10px, #6d101d 10px 20px); font-size: 54px; color: #ffd0d4; }
+  .day-card.open { animation: flip .5s ease; }
+  .day-card .poster { width: 100%; height: 100%; margin: 0; border-radius: 0; font-size: 50px; }
+  @keyframes flip { from { transform: rotateY(90deg); } to { transform: rotateY(0); } }
+  .center { text-align: center; margin-bottom: 16px; }
 </style>
 </head>
 <body>
@@ -50,11 +78,28 @@ const params = new URLSearchParams(location.hash.slice(1));   // всё посл
 const signature = (tg && tg.initData) || "";                  // подпись Telegram: "это правда я"
 const DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const SITE = "https://anilibria.top";
-const TABS = [["mine", "📺", "Мои"], ["week", "📅", "Неделя"], ["fresh", "🆕", "Новое"], ["find", "🔍", "Поиск"], ["set", "⚙️", "Ещё"]];
+// Значки меню нарисованы линиями (свои, не картинки)
+const TABS = [["home", '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/>', "Сегодня"],
+              ["mine", '<rect x="3" y="7" width="18" height="14" rx="3"/><path d="M8 3l4 4 4-4"/>', "Мои"],
+              ["fresh", '<path d="M6 10a6 6 0 0112 0c0 6 2 7 2 7H4s2-1 2-7M10 21h4"/>', "Новое"],
+              ["find", '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>', "Поиск"]];
+let opened = false;   // перевернута ли карточка дня
+
+// Сколько дней подряд открывали приложение (хранится только на этом телефоне)
+function streak() {
+  try {
+    const today = Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000);
+    const [last, count] = JSON.parse(localStorage.getItem("streak")) || [0, 0];
+    const now = last === today ? count : last === today - 1 ? count + 1 : 1;
+    localStorage.setItem("streak", JSON.stringify([today, now]));
+    return now;
+  } catch { return 1; }
+}
+const word = n => n % 10 === 1 && n % 100 !== 11 ? "день" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "дня" : "дней";
 
 let live = false;   // true: общаемся с ноутбуком напрямую
 let data = { titles: [], unwatched: [], quiet: "23-8", minutes: 30, checked: 0 };
-let tab = "mine", openId = null, filter = "all", byName = false, query = "", results = [];
+let tab = "home", day = (new Date().getDay() + 6) % 7, openId = null, filter = "all", byName = false, query = "", results = [];
 
 // Строка списка от бота: [id, название, день, выходит?, последняя серия, обложка, адрес]
 function snapshot() {
@@ -142,14 +187,39 @@ const pages = {
     if (!list.length) box.append(hint("Здесь пока пусто. Добавь аниме во вкладке «Поиск» или напиши название боту."));
   },
 
-  week(box) {
-    box.append(el("h1", { textContent: "📅 Расписание" }));
-    const today = DAYS[(new Date().getDay() + 6) % 7];
-    for (const day of DAYS) {
-      const list = data.titles.filter(t => t[3] && t[2] === day);
-      if (list.length) box.append(el("h2", { textContent: day + (day === today ? " · сегодня" : "") }), ...list.map(titleCard));
+  home(box) {
+    // имя и фото приходят от Telegram при открытии, в коде страницы их нет
+    const user = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+    const hour = new Date().getHours(), today = (new Date().getDay() + 6) % 7;
+    const hello = hour < 5 ? "Не спится" : hour < 12 ? "Доброе утро" : hour < 18 ? "Добрый день" : "Добрый вечер";
+    const go = key => () => { tab = key; render(); scrollTo(0, 0); };
+    const avatar = /^https:\/\//.test(user.photo_url || "") ? el("img", { className: "avatar", src: user.photo_url, alt: "" })
+      : el("div", { className: "avatar", textContent: (user.first_name || "★").slice(0, 1) });
+    box.append(el("div", { className: "top" }, avatar,
+      button("+ Добавить", "pill", go("find")),
+      button("🔔 " + data.unwatched.length, "pill hot", go("fresh")),
+      button("⚙", "pill", go("set"))));
+    box.append(el("div", { className: "greet", textContent: hello + (user.first_name ? ", " + user.first_name : "") + (hour < 5 ? "?" : "") }));
+    const days = streak();
+    box.append(el("div", { className: "streak" }, el("b", { textContent: `${days} ${word(days)} подряд` }), " • ты заглянул сегодня"));
+
+    // Аниме дня: сначала из тех, что выходят сегодня, иначе из всего списка
+    const onDay = index => data.titles.filter(t => t[3] && t[2] === DAYS[index]);
+    const pool = onDay(today).length ? onDay(today) : data.titles;
+    if (pool.length) {
+      const pick = pool[Math.floor(Date.now() / 86400000) % pool.length];
+      const card = el("button", { className: "day-card " + (opened ? "open" : "back"),
+        onclick: () => { if (opened) openId = pick[0]; else opened = true; render(); } });
+      card.append(opened ? poster(pick[5]) : "▶");
+      box.append(el("div", { className: "label", textContent: "Аниме дня" }), card,
+        el("div", { className: "center hint", textContent: opened ? pick[1] : "Коснись, чтобы открыть" }));
     }
-    if (!data.titles.some(t => t[3])) box.append(hint("Сейчас ничего из твоего списка не выходит."));
+
+    box.append(el("div", { className: "days" }, ...["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((short, i) =>
+      el("button", { className: (i === day ? "on" : "") + (i === today ? " today" : ""), onclick: () => { day = i; render(); } },
+         short, el("small", { textContent: onDay(i).length || "" })))));
+    box.append(el("h2", { textContent: DAYS[day] + (day === today ? " · сегодня" : "") }), ...onDay(day).map(titleCard));
+    if (!onDay(day).length) box.append(hint("В этот день ничего из твоего списка не выходит."));
   },
 
   fresh(box) {
@@ -219,13 +289,19 @@ function render() {
   const chosen = data.titles.find(t => t[0] === openId);
   if (chosen) details(box, chosen); else pages[tab](box);
   const nav = document.getElementById("tabs");
-  nav.replaceChildren(...TABS.map(([key, icon, text]) => el("button",
-    { className: key === tab ? "on" : "", onclick: () => { tab = key; openId = null; render(); scrollTo(0, 0); } },
-    el("span", { textContent: icon }), text)));
+  nav.replaceChildren(...TABS.map(([key, icon, text]) => {
+    const item = el("button", { className: key === tab ? "on" : "", onclick: () => { tab = key; openId = null; render(); scrollTo(0, 0); } });
+    item.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg>`;   // только наши значки из TABS
+    item.append(text);
+    return item;
+  }));
 }
 
 async function start() {
-  if (tg) { tg.ready(); tg.expand(); }
+  if (tg) {
+    tg.ready(); tg.expand();
+    if (tg.isVersionAtLeast && tg.isVersionAtLeast("6.1")) { tg.setHeaderColor("#121012"); tg.setBackgroundColor("#121012"); }
+  }
   data.titles = snapshot() || [];
   render();
   if (signature && apiAddress()) {
