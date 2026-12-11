@@ -77,7 +77,9 @@
   .bar i { display: block; height: 100%; background: var(--accent); }
   .desc { white-space: pre-line; font-size: 14px; color: var(--hint); }
   .desc.short { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-  .frame { width: 100%; border-radius: 12px; aspect-ratio: 16 / 9; object-fit: cover; background: var(--card); margin-bottom: 12px; }
+  .frame { width: 100%; border-radius: 12px; aspect-ratio: 16 / 9; object-fit: cover; background: var(--card); margin-bottom: 12px; display: block; }
+  .shot { overflow: hidden; border-radius: 12px; margin-bottom: 12px; }
+  .shot .frame { margin: 0; }
 </style>
 </head>
 <body>
@@ -94,6 +96,10 @@ const DAYS = ["Понедельник", "Вторник", "Среда", "Чет�
 const FOLDERS = { watching: "Смотрю", planned: "Планирую", done: "Досмотрел" };
 const SITE = "https://anilibria.top";
 const API = SITE + "/api/v1/";   // открытый API AniLibria: каталог берём прямо оттуда
+// Сложность игры: сколько вариантов и насколько редкие аниме (по 50 на страницу рейтинга)
+const LEVELS = { easy: { name: "Лёгкий", options: 3, pages: 2 },
+                 normal: { name: "Средний", options: 4, pages: 8 },
+                 hard: { name: "Сложный", options: 6, pages: 38 } };
 const TABS = [["home", '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/>', "Сегодня"],
               ["catalog", '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/>', "Каталог"],
               ["mine", '<rect x="3" y="7" width="18" height="14" rx="3"/><path d="M8 3l4 4 4-4"/>', "Мои"],
@@ -107,6 +113,7 @@ function keep(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* память телефона недоступна */ }
 }
 const prefs = Object.assign({ color: "red", big: false, last: null, history: [], score: 0, best: 0,
+  level: "normal", source: "random", seen: [], frames: [],
   filters: { sort: "RATING_DESC", genres: [], year: "", season: "", status: "" } }, stored("prefs", {}));
 const savePrefs = () => keep("prefs", prefs);
 function theme() {
@@ -124,6 +131,7 @@ let popular = null, genres = [];
 const releases = {};                          // уже загруженные странички аниме
 const catalog = { items: [], page: 0, pages: 1, loading: false, error: false, request: 0 };
 let game = null, observer = null;
+let latest = null, latestAt = 0, latestLoading = false;   // свежие серии для вкладки «Новое»
 
 // Строка списка от бота: [id, название, день, выходит?, последняя серия, обложка, адрес, пометки]
 function snapshot() {
@@ -214,7 +222,11 @@ function show(item) {
   savePrefs(); render(); scrollTo(0, 0);
   loadRelease(item.id);
 }
-function go(name) { tab = name; view = null; render(); scrollTo(0, 0); }
+function go(name) {
+  tab = name; view = null;
+  if (name === "fresh" && Date.now() - latestAt > 300000) latest = null;   // старше 5 минут: обновить
+  render(); scrollTo(0, 0);
+}
 function openView(kind) { view = { kind }; render(); scrollTo(0, 0); }
 function back() { view = null; render(); }
 
@@ -229,7 +241,8 @@ const adult = r => Boolean(r.age_rating && r.age_rating.value === "R18_PLUS");
 const clean = list => list.filter(r => r && !adult(r)).map(r => ({
   id: String(r.id), name: r.name.main, year: r.year || "", alias: r.alias || "", ongoing: r.is_ongoing,
   poster: (r.poster && (r.poster.preview || r.poster.src)) || "", day: (r.publish_day || {}).description || "",
-  fans: r.added_in_users_favorites || 0 }));
+  fans: r.added_in_users_favorites || 0,
+  episode: (r.latest_episode || {}).ordinal || 0, at: r.fresh_at || "" }));
 
 async function loadPopular() {
   try {
@@ -298,20 +311,62 @@ async function randomAnime() {
   } catch { status("AniLibria не отвечает"); }
 }
 
-// ---------- Игра "угадай аниме по кадру" ----------
-async function nextRound() {
-  game = { loading: true };
+// Последние вышедшие серии на AniLibria
+async function loadLatest() {
+  latestLoading = true;
+  try { latest = clean(await aniGet("anime/releases/latest?limit=20")); latestAt = Date.now(); }
+  catch { latest = []; latestAt = 0; }
+  latestLoading = false;
   render();
+}
+
+// ---------- Игра "угадай аниме по кадру" ----------
+const random = list => list[Math.floor(Math.random() * list.length)];
+function shuffle(list) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+// первые два слова названия: чтобы в вариантах не было другого сезона того же аниме
+const series = name => name.toLowerCase().split(/[\s:.,!?]+/).slice(0, 2).join(" ");
+
+async function nextRound() {
+  const round = game = { loading: true };
+  render();
+  const level = LEVELS[prefs.level] || LEVELS.normal;
+  const page = limit => 1 + Math.floor(Math.random() * limit);
   try {
-    const pool = [...new Map([...(popular || []), ...mine()].map(x => [x.id, x])).values()];
-    if (pool.length < 4) throw new Error("мало аниме");
-    const mix = [...pool].sort(() => Math.random() - 0.5);
-    const full = await aniGet("anime/releases/" + Number(mix[0].id));
-    const frames = (full.episodes || []).map(e => e.preview && e.preview.preview).filter(p => /^\/storage\/[\w\/.-]+$/.test(p || ""));
-    if (!frames.length) throw new Error("нет кадров");
-    game = { frame: frames[Math.floor(Math.random() * frames.length)], right: mix[0],
-             options: mix.slice(0, 4).sort(() => Math.random() - 0.5), chosen: null };
-  } catch { game = { error: true }; }
+    // у части аниме нет кадров, поэтому пробуем до трёх страниц каталога; последняя из самых популярных
+    for (const number of [page(level.pages), page(level.pages), page(2)]) {
+      const answer = await aniGet(`anime/catalog/releases?limit=50&f%5Bsorting%5D=RATING_DESC&page=${number}`);
+      // у заблокированных правообладателем нет серий, значит и кадров
+      const catalogPage = clean(answer.data.filter(r => !r.is_blocked_by_copyrights && !r.is_blocked_by_geo));
+      let candidates = prefs.source === "mine" ? mine() : catalogPage;
+      for (let attempt = 0; attempt < 6 && candidates.length; attempt++) {
+        // сначала то, что ещё не загадывали; если всё уже было, то самое давнее
+        const unseen = candidates.filter(x => !prefs.seen.includes(x.id));
+        const right = unseen.length ? random(unseen)
+          : [...candidates].sort((a, b) => prefs.seen.indexOf(a.id) - prefs.seen.indexOf(b.id))[0];
+        const full = await aniGet("anime/releases/" + Number(right.id));
+        const frames = (full.episodes || []).map(e => e.preview && e.preview.preview).filter(p => /^\/storage\/[\w\/.-]+$/.test(p || ""));
+        prefs.seen = [...prefs.seen.filter(id => id !== right.id), right.id].slice(-300);
+        if (!frames.length) { candidates = candidates.filter(x => x.id !== right.id); continue; }
+        const unused = frames.filter(p => !prefs.frames.includes(p));
+        const frame = random(unused.length ? unused : frames);
+        prefs.frames = [...prefs.frames, frame].slice(-200);
+        savePrefs();
+        const wrong = shuffle(catalogPage.filter(x => x.id !== right.id && series(x.name) !== series(right.name))).slice(0, level.options - 1);
+        if (game !== round) return;   // пока грузили, начали другой раунд
+        game = { frame, right, options: shuffle([right, ...wrong]), chosen: null,
+                 zoom: prefs.level === "hard" ? `${random([15, 50, 85])}% ${random([15, 50, 85])}%` : "" };
+        return render();
+      }
+    }
+    throw new Error("нет кадров");
+  } catch { if (game !== round) return; game = { error: true }; }
   render();
 }
 
@@ -442,15 +497,32 @@ const pages = {
   },
 
   fresh(box) {
-    box.append(el("h1", { textContent: "🆕 Не просмотрено" }));
-    if (!live) return box.append(hint("Эта вкладка работает в живом режиме."));
-    for (const item of [...data.unwatched].reverse()) {
-      const info = el("div", { className: "info" }, el("div", { textContent: item.title }), hint("Серия " + item.num));
-      box.append(el("div", { className: "card" }, info, button("▶", "", () => openSite(item.link)),
-        button("✓", "main", () => act("/api/seen", { key: item.key }, "Отметил"))));
+    box.append(el("h1", { textContent: "🆕 Новое" }));
+    if (live && data.unwatched.length) {
+      box.append(h2("Не просмотрено"));
+      for (const item of [...data.unwatched].reverse()) {
+        const info = el("div", { className: "info" }, el("div", { textContent: item.title }), hint("Серия " + item.num));
+        box.append(el("div", { className: "card" }, info, button("▶", "", () => openSite(item.link)),
+          button("✓", "main", () => act("/api/seen", { key: item.key }, "Отметил"))));
+      }
+      box.append(button("✓ Всё просмотрено", "wide", () => act("/api/seen", { key: "*" }, "Отметил все")));
+    } else if (live) box.append(hint("Все твои новые серии просмотрены 👌"));
+
+    // ближайшие серии из своего списка
+    const left = t => (DAYS.indexOf(t.day) - today() + 7) % 7;
+    const soon = mine().filter(t => t.ongoing && DAYS.includes(t.day)).sort((a, b) => left(a) - left(b));
+    if (soon.length) box.append(h2("⏳ Скоро у тебя"), ...soon.slice(0, 5).map(titleCard));
+
+    box.append(h2("🔥 Только что вышло на AniLibria"));
+    if (latest === null) return box.append(el("div", { className: "grid" }, ...skeletons(3)));
+    if (!latest.length) return box.append(hint("AniLibria не отвечает."), button("Повторить", "wide", () => { latest = null; render(); }));
+    for (const item of latest) {
+      const when = item.at ? new Date(item.at).toLocaleString("ru", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
+      const info = el("div", { className: "info" }, el("div", { textContent: item.name }),
+        hint([item.episode ? "серия " + item.episode : "", when, findMine(item.id) ? "в твоём списке" : ""].filter(Boolean).join(" · ")));
+      box.append(el("div", { className: "card tap", onclick: () => show(item) }, poster(item.poster), info));
     }
-    if (data.unwatched.length) box.append(button("✓ Всё просмотрено", "wide", () => act("/api/seen", { key: "*" }, "Отметил все")));
-    else box.append(hint("Всё посмотрено 👌"));
+    box.append(button("🔄 Обновить", "wide", () => { latest = null; render(); }));
   },
 };
 
@@ -506,10 +578,22 @@ const views = {
   },
 
   game(box) {
-    box.append(el("h1", { textContent: "🎯 Угадай по кадру" }), hint(`Подряд: ${prefs.score} · рекорд: ${prefs.best}`), el("p"));
+    box.append(el("h1", { textContent: "🎯 Угадай по кадру" }));
+    const choose = (key, value) => { prefs[key] = value; prefs.score = 0; savePrefs(); nextRound(); };
+    box.append(row(...Object.entries(LEVELS).map(([key, level]) =>
+      button(level.name, prefs.level === key ? "on" : "", () => choose("level", key)))));
+    box.append(row(...[["random", "🎲 Случайные"], ["mine", "📺 Мои"]].map(([key, text]) =>
+      button(text, prefs.source === key ? "on" : "", () => choose("source", key)))));
+    const count = mine().length;
+    if (prefs.source === "mine" && count < 5) box.append(hint(count
+      ? `У тебя в списке ${count}, поэтому ответы будут повторяться. Добавь ещё аниме.`
+      : "Твой список пуст: добавь аниме или выбери «Случайные»."));
+    box.append(hint(`Подряд: ${prefs.score} · рекорд: ${prefs.best}`), el("p"));
     if (!game || game.loading) return box.append(el("div", { className: "frame skeleton" }));
     if (game.error) return box.append(hint("Не получилось взять кадр."), button("Ещё раз", "main wide", nextRound));
-    box.append(el("img", { className: "frame", src: SITE + game.frame, alt: "кадр из аниме" }));
+    // на сложном уровне кадр увеличен, пока не ответишь
+    const style = game.zoom && !game.chosen ? `transform:scale(2);transform-origin:${game.zoom}` : "";
+    box.append(el("div", { className: "shot" }, el("img", { className: "frame", src: SITE + game.frame, alt: "кадр из аниме", style })));
     for (const option of game.options) {
       const right = option.id === game.right.id, picked = option.id === game.chosen;
       const css = game.chosen && right ? "on" : picked ? "red" : "";
@@ -521,7 +605,8 @@ const views = {
         savePrefs(); render();
       }));
     }
-    if (game.chosen) box.append(button("Дальше →", "main wide", nextRound));
+    if (game.chosen) box.append(button("Дальше →", "main wide", nextRound),
+      button("Что это за аниме?", "wide", () => show(game.right)));
   },
 
   stats(box) {
@@ -572,6 +657,7 @@ function render() {
   const screen = view ? view.kind + (view.item ? view.item.id : "") : tab;
   if (screen !== shownScreen) { shownScreen = screen; box.classList.remove("fade"); void box.offsetWidth; box.classList.add("fade"); }
   if (since("6.1")) view ? tg.BackButton.show() : tg.BackButton.hide();   // системная кнопка "Назад"
+  if (!view && tab === "fresh" && latest === null && !latestLoading) loadLatest();
   if (!view && tab === "catalog" && !catalog.page && !catalog.loading && !catalog.error) { loadGenres(); loadCatalog(); }
   document.getElementById("tabs").replaceChildren(...TABS.map(([key, icon, text]) => {
     const item = el("button", { className: key === tab ? "on" : "", onclick: () => go(key) });
