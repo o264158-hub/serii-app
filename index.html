@@ -449,6 +449,59 @@ function streak() {
 }
 const word = n => n % 10 === 1 && n % 100 !== 11 ? "день" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "дня" : "дней";
 
+// ---------- Подключение аккаунта AniLibria (вход по коду, пароль не нужен) ----------
+let aniPending = null, aniMessage = "";
+const aniKinds = { WATCHING: true, PLANNED: true, WATCHED: false, FAVORITES: false };
+const aniNames = { WATCHING: "Смотрю", PLANNED: "В планах", WATCHED: "Просмотрено (без уведомлений)", FAVORITES: "Избранное" };
+async function aniCall(path, body) {
+  status("Секунду…");
+  try { data = await ask(path, body); picks = null; status("⚡ Живой режим"); return true; }
+  catch { status("Не получилось. Проверь, запущен ли бот и отвечает ли AniLibria."); return false; }
+}
+async function aniStart() {
+  if (!await aniCall("/api/ani/start", {})) return;
+  aniPending = { code: data.ani_code, until: Date.now() + data.ani_seconds * 1000 };
+  aniMessage = ""; render();
+}
+async function aniFinish() {
+  if (!await aniCall("/api/ani/finish", {})) { aniPending = null; aniMessage = "Код устарел. Запроси новый."; return render(); }
+  if (data.ani_wait) aniMessage = "Сайт пока не видит подтверждения. Введи код на сайте и нажми ещё раз.";
+  else { aniPending = null; aniMessage = "Аккаунт подключён ✅ Выбери, что подтянуть."; }
+  render();
+}
+async function aniImport() {
+  const kinds = Object.keys(aniKinds).filter(k => aniKinds[k]);
+  if (!kinds.length) { aniMessage = "Отметь хотя бы один список."; return render(); }
+  if (!await aniCall("/api/ani/import", { kinds })) return;
+  const r = data.ani_result;
+  aniMessage = `Добавил: ${r.added}` + (r.failed ? `, не получилось: ${r.failed}` : "") +
+    (r.left ? `. Осталось ещё ${r.left}, нажми «Импортировать» снова.` : ". Это всё.");
+  render();
+}
+async function aniForget() {
+  const sure = await new Promise(ok => since("6.2") ? tg.showConfirm("Отключить аккаунт? Добавленные аниме останутся.", ok) : ok(window.confirm("Отключить аккаунт?")));
+  if (sure && await aniCall("/api/ani/forget", {})) { aniMessage = "Аккаунт отключён."; render(); }
+}
+function aniBlock() {
+  const parts = [h2("🔗 Аккаунт AniLibria")];
+  if (!data.ani) {
+    if (aniPending && aniPending.until > Date.now()) {
+      parts.push(el("div", { className: "greet", textContent: aniPending.code }),
+        hint("Код живёт 5 минут. 1) Открой anilibria.top и войди в свой аккаунт. 2) Введи этот код там, где сайт просит код устройства (профиль, настройки). 3) Вернись сюда и нажми кнопку ниже."),
+        el("p"), button("Я ввёл код", "main wide", aniFinish), button("Открыть anilibria.top", "wide", () => openSite(SITE)));
+    } else parts.push(hint("Бот получит доступ только на чтение твоих списков. Пароль от аккаунта не нужен."),
+      el("p"), button("Подключить аккаунт", "main wide", aniStart));
+  } else {
+    parts.push(hint("Аккаунт подключён. Что подтянуть в приложение:"), el("p"));
+    for (const [key, text] of Object.entries(aniNames))
+      parts.push(el("label", { className: "row" }, el("input", { type: "checkbox", checked: aniKinds[key], style: "flex:none",
+        onchange: event => { aniKinds[key] = event.target.checked; } }), text));
+    parts.push(button("Импортировать", "main wide", aniImport), button("Отключить аккаунт", "red wide", aniForget));
+  }
+  if (aniMessage) parts.push(hint(aniMessage));
+  return parts;
+}
+
 // ---------- Страницы вкладок ----------
 const pages = {
   home(box) {
@@ -727,6 +780,7 @@ const views = {
     const sleeping = data.snooze * 1000 > Date.now();
     box.append(button(sleeping ? "🔕 Сегодня не беспокою. Включить обратно" : "🌙 Не беспокоить сегодня", sleeping ? "on wide" : "wide",
         () => act("/api/snooze", { on: !sleeping }, "Готово")),
+      ...aniBlock(),
       h2("Тихие часы"), row(hint("с"), start, hint("до"), end), h2("Проверять новые серии раз в"), row(every),
       el("label", { className: "row" }, remind, "Напоминать о непросмотренном в воскресенье"),
       button("Сохранить", "main wide", () => act("/api/settings",
