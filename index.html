@@ -113,7 +113,7 @@ function keep(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* память телефона недоступна */ }
 }
 const prefs = Object.assign({ color: "red", big: false, last: null, history: [], score: 0, best: 0,
-  level: "normal", source: "random", seen: [], frames: [], removed: [],
+  level: "normal", source: "random", seen: [], frames: [], removed: [], correct: 0, xpMax: 0, lvlSeen: 0,
   filters: { sort: "RATING_DESC", genres: [], year: "", season: "", status: "" } }, stored("prefs", {}));
 const savePrefs = () => keep("prefs", prefs);
 function theme() {
@@ -131,7 +131,8 @@ let popular = null, genres = [];
 const releases = {};                          // уже загруженные странички аниме
 const catalog = { items: [], page: 0, pages: 1, loading: false, error: false, request: 0 };
 let game = null, observer = null;
-let latest = null, latestAt = 0, latestLoading = false;   // свежие серии для вкладки «Новое»
+let latest = null, latestAt = 0, latestLoading = false;
+let picks = null, picksLoading = false;   // подборка «Для тебя»   // свежие серии для вкладки «Новое»
 
 // Строка списка от бота: [id, название, день, выходит?, последняя серия, обложка, адрес, пометки]
 function snapshot() {
@@ -166,7 +167,7 @@ async function ask(path, body) {
 const status = text => document.getElementById("status").textContent = text;
 async function act(path, body, done) {
   status("Секунду…");
-  try { data = await ask(path, body); status(done || "⚡ Живой режим"); render(); }
+  try { data = await ask(path, body); picks = null; status(done || "⚡ Живой режим"); render(); }
   catch { status("Не получилось. Проверь, запущен ли бот."); }
 }
 
@@ -372,6 +373,51 @@ async function nextRound() {
   render();
 }
 
+// ---------- Уровни и опыт ----------
+const RANKS = [[1, "Новичок"], [3, "Зритель"], [5, "Отаку"], [8, "Сенпай"], [12, "Легенда"]];
+function xpInfo() {
+  const list = mine(), [, days] = stored("streak", [0, 0]);
+  const parts = [["Серии посмотрены", list.reduce((sum, t) => sum + t.seen, 0), 10], ["Оценки", list.filter(t => t.rating).length, 5],
+                 ["Досмотрено до конца", list.filter(t => t.folder === "done").length, 50], ["Аниме в списке", list.length, 5],
+                 ["Дни подряд", days, 20], ["Верные ответы в игре", prefs.correct, 3]];
+  const now = parts.reduce((sum, [, count, cost]) => sum + count * cost, 0);
+  // опыт не уменьшается: убрал аниме или потерял серию дней, а уровень остаётся
+  prefs.xpMax = Math.max(prefs.xpMax, now);
+  const xp = prefs.xpMax, level = Math.floor(Math.sqrt(xp / 40)) + 1;
+  const from = 40 * (level - 1) ** 2, to = 40 * level ** 2;
+  const rank = [...RANKS].reverse().find(([need]) => level >= need)[1];
+  return { xp, level, rank, from, to, parts };
+}
+
+// ---------- Подборка «Для тебя»: жанры из того, что ты оценил высоко ----------
+const genreCache = {};
+async function loadPicks() {
+  if (picksLoading) return;
+  picksLoading = true;
+  try {
+    // вес аниме: оценка выше 5 или «не оценено» (3), досмотренные ценнее; низкие оценки не учитываем
+    const liked = mine().map(t => ({ t, weight: (t.rating ? t.rating - 5 : 3) + (t.folder === "done" ? 2 : 0) }))
+      .filter(x => x.weight > 0).sort((a, b) => b.weight - a.weight).slice(0, 8);
+    const score = {};
+    await Promise.all(liked.map(async ({ t, weight }) => {
+      try {
+        genreCache[t.id] = genreCache[t.id] || (await aniGet("anime/releases/" + Number(t.id))).genres || [];
+        for (const g of genreCache[t.id]) (score[g.id] = score[g.id] || { id: g.id, name: g.name, points: 0 }).points += weight;
+      } catch { /* это аниме просто не учтём */ }
+    }));
+    const top = Object.values(score).sort((a, b) => b.points - a.points).slice(0, 2);
+    if (!top.length) picks = { items: [], reason: "" };
+    else {
+      const ids = top.map(g => Number(g.id)).join(",");
+      const answer = await aniGet(`anime/catalog/releases?limit=30&f%5Bsorting%5D=RATING_DESC&f%5Bgenres%5D=${ids}&page=${1 + Math.floor(Math.random() * 3)}`);
+      const items = shuffle(clean(answer.data.filter(r => !r.is_blocked_by_copyrights)).filter(x => !findMine(x.id))).slice(0, 10);
+      picks = { items, reason: top.map(g => g.name).join(", ") };
+    }
+  } catch { picks = { items: [], reason: "", error: true }; }
+  picksLoading = false;
+  render();
+}
+
 // ---------- Мои пометки и действия ----------
 const edit = (t, change, done) => act("/api/edit", { id: Number(t.id), ...change }, done || "Сохранил");
 function follow(item) {
@@ -422,6 +468,20 @@ const pages = {
     const days = streak();
     box.append(el("div", { className: "streak" }, el("b", { textContent: `${days} ${word(days)} подряд` }), " • ты заглянул сегодня"));
 
+    // уровень и опыт
+    const info = xpInfo();
+    if (!prefs.lvlSeen) prefs.lvlSeen = info.level;
+    if (info.level > prefs.lvlSeen) {
+      box.append(el("div", { className: "card", style: "border:1px solid var(--accent)" }, el("div", { textContent: "🎉" }),
+        el("div", { className: "info", textContent: `Новый уровень: ${info.level} · ${info.rank}!` }),
+        button("Ура", "main", () => { prefs.lvlSeen = info.level; savePrefs(); render(); })));
+    }
+    box.append(el("div", { className: "card tap", onclick: () => openView("stats") }, el("div", { className: "info" },
+      el("div", { textContent: `Уровень ${info.level} · ${info.rank}` }),
+      el("div", { className: "bar" }, el("i", { style: `width:${(info.xp - info.from) / (info.to - info.from) * 100}%` })),
+      hint(`${info.xp} из ${info.to} опыта до следующего уровня`))));
+    savePrefs();
+
     // «Продолжить»: прячем, если аниме было в списке, а потом его убрали
     const last = prefs.last;
     if (last && last.followed !== undefined && (!last.followed || findMine(last.id)))
@@ -441,6 +501,13 @@ const pages = {
       if (opened) box.append(el("div", { className: "center" }, button("Другое ↻", "pill", () => { dayShift++; render(); })));
       box.append(h2("🔥 Популярное сейчас"), el("div", { className: "strip" }, ...unknown.map(tile)));
     } else if (popular === null) box.append(h2("🔥 Популярное сейчас"), el("div", { className: "strip" }, ...skeletons(3)));
+
+    // подборка по твоим оценкам; пока список пуст, не показываем
+    if (list.length && picks === null && !picksLoading) loadPicks();
+    if (picks && picks.items.length) box.append(h2("✨ Для тебя"), hint("Потому что тебе нравятся: " + picks.reason),
+      el("div", { className: "strip" }, ...picks.items.map(tile)),
+      el("div", { className: "center" }, button("Другие ↻", "pill", () => { picks = null; render(); })));
+    else if (picksLoading) box.append(h2("✨ Для тебя"), el("div", { className: "strip" }, ...skeletons(3)));
 
     const onDay = index => list.filter(t => t.ongoing && t.day === DAYS[index]);
     box.append(el("div", { className: "days" }, ...["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((short, i) =>
@@ -614,6 +681,7 @@ const views = {
         if (game.chosen) return;
         game.chosen = option.id;
         prefs.score = right ? prefs.score + 1 : 0;
+        if (right) prefs.correct++;
         prefs.best = Math.max(prefs.best, prefs.score);
         savePrefs(); render();
       }));
@@ -626,6 +694,14 @@ const views = {
     const list = mine(), episodes = list.reduce((sum, t) => sum + t.seen, 0), [, days] = stored("streak", [0, 0]);
     const done = list.filter(t => t.folder === "done").length, rated = list.filter(t => t.rating).length;
     box.append(el("h1", { textContent: "📊 Статистика" }));
+    const info = xpInfo();
+    box.append(el("div", { className: "card" }, el("div", { className: "info" },
+      el("div", { textContent: `Уровень ${info.level} · ${info.rank}` }),
+      el("div", { className: "bar" }, el("i", { style: `width:${(info.xp - info.from) / (info.to - info.from) * 100}%` })),
+      hint(`${info.xp} из ${info.to} опыта`))));
+    for (const [text, count, cost] of info.parts)
+      box.append(el("div", { className: "card" }, el("div", { className: "info", textContent: `${text}: ${count} × ${cost}` }), el("b", { textContent: "+" + count * cost })));
+    box.append(hint("Опыт не уменьшается, даже если ты что-то убрал."), el("p"));
     for (const [text, value] of [["Аниме в списке", list.length], ["Досмотрено", done], ["Серий посмотрено", episodes],
         ["Примерно часов", Math.round(episodes * 24 / 60)], ["Дней подряд", days], ["Рекорд в игре", prefs.best]])
       box.append(el("div", { className: "card" }, el("div", { className: "info", textContent: text }), el("b", { textContent: value })));
