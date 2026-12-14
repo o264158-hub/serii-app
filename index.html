@@ -502,6 +502,43 @@ function aniBlock() {
   return parts;
 }
 
+// ---------- Добавить списком названий (для сайтов, которые не подключить напрямую) ----------
+let listText = "", listFolder = "planned", listResult = null, listBusy = false;
+async function importNames() {
+  // убираем нумерацию и маркеры в начале строк, повторы и пустое
+  const names = [...new Set(listText.split("\n").map(line => line.replace(/^\s*(\d+[.)]|[-•*])\s*/, "").trim()).filter(Boolean))].slice(0, 200);
+  if (!names.length) return status("Сначала вставь названия.");
+  listBusy = true; listResult = { added: [], had: [], missing: [], total: names.length, done: 0 }; render();
+  try {
+    for (let i = 0; i < names.length; i += 15) {   // по 15 за раз, чтобы не ждать минуту
+      const batch = names.slice(i, i + 15);
+      data = await ask("/api/import_names", { names: batch, folder: listFolder });
+      const r = data.names_result;
+      listResult.added.push(...r.added); listResult.had.push(...r.had); listResult.missing.push(...r.missing);
+      listResult.done = i + batch.length; picks = null; render();
+    }
+    listText = ""; status("⚡ Живой режим");
+  } catch { status("Остановилось: проверь, запущен ли бот. Что уже добавлено, то осталось."); }
+  listBusy = false; render();
+}
+function namesBlock() {
+  const parts = [h2("📋 Добавить списком названий"),
+    hint("Вставь названия аниме, по одному в строке. Нумерацию убирать не нужно. Бот найдёт каждое в AniLibria и добавит в выбранную папку.")];
+  const area = el("textarea", { placeholder: "Атака титанов\nМагическая битва\n…", value: listText, oninput: () => { listText = area.value; } });
+  area.style.minHeight = "130px";
+  parts.push(area, row(hint("В папку:"), select(listFolder, Object.entries(FOLDERS), v => { listFolder = v; })),
+    hint("«Досмотрел» добавляется без уведомлений о новых сериях."),
+    button(listBusy ? "Ищу…" : "Найти и добавить", "main wide", () => { if (!listBusy) importNames(); }));
+  if (listResult) {
+    const r = listResult;
+    parts.push(hint(`Обработано ${r.done} из ${r.total}. Добавлено: ${r.added.length}, уже были: ${r.had.length}, не нашёл: ${r.missing.length}.`));
+    for (const [query, found] of r.added.slice(0, 60))   // показываем, что именно нашлось, чтобы ты мог проверить
+      parts.push(el("div", { className: "hint", textContent: "✅ " + (query === found ? found : `${query} → ${found}`) }));
+    for (const query of r.missing.slice(0, 60)) parts.push(el("div", { className: "hint", textContent: "❌ не нашёл: " + query }));
+  }
+  return parts;
+}
+
 // ---------- Страницы вкладок ----------
 const pages = {
   home(box) {
@@ -781,6 +818,7 @@ const views = {
     box.append(button(sleeping ? "🔕 Сегодня не беспокою. Включить обратно" : "🌙 Не беспокоить сегодня", sleeping ? "on wide" : "wide",
         () => act("/api/snooze", { on: !sleeping }, "Готово")),
       ...aniBlock(),
+      ...namesBlock(),
       h2("Тихие часы"), row(hint("с"), start, hint("до"), end), h2("Проверять новые серии раз в"), row(every),
       el("label", { className: "row" }, remind, "Напоминать о непросмотренном в воскресенье"),
       button("Сохранить", "main wide", () => act("/api/settings",
