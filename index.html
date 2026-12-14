@@ -147,11 +147,11 @@ const mine = () => data.titles.filter(r => live || !prefs.removed.includes(Strin
 const findMine = id => mine().find(t => t.id === String(id));
 
 // ---------- Связь с ноутбуком ----------
-// Адрес сервера разрешаем только свой: туннель Cloudflare или проверка на этом же компьютере
+// Адрес сервера разрешаем только свой: Tailscale (ts.net), туннель Cloudflare или проверка на этом же компьютере
 function apiAddress() {
   if (["127.0.0.1", "localhost"].includes(location.hostname)) return location.origin;
   const api = params.get("api") || "";
-  return /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(api) ? api : "";
+  return /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)?\.(trycloudflare\.com|ts\.net)$/.test(api) ? api : "";
 }
 async function ask(path, body) {
   const response = await fetch(apiAddress() + path, {
