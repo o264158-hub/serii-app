@@ -504,9 +504,28 @@ function aniBlock() {
 
 // ---------- Добавить списком названий (для сайтов, которые не подключить напрямую) ----------
 let listText = "", listFolder = "planned", listResult = null, listBusy = false;
+// Из вставленного текста (хоть из целой страницы сайта) оставляем только то, что похоже на названия
+const NOISE = [
+  /^[\d\s.,:;/%+\-–—()★*•]+$/,                              // числа, оценки «8.0 / 10», знаки
+  /^\d+([.,]\d+)?\s*[·•|/-]/,                                // «8.3 · ТВ Сериал»
+  /\d+\s*(эп\.?|эпиз[а-яё]*|сер[а-яё]*)(\s|$)/i,           // «25 эпизодов», «12 серий»
+  /^(серия|эпизод)\s*\d+/i,
+  /^(тв([\s-]*(сериал|спешл))?|фильм|ова|ona|ova|movie|спешл|онгоинг|вышло|анонс|завершён[а-яё]*|выходит)$/i,
+  /^(смотрю|смотрел[а-яё]*|в планах|запланир[а-яё]*|просмотр[а-яё]*|брошен[а-яё]*|отложен[а-яё]*|любим[а-яё]*|все|мой список|смотреть|подробнее|в список|убрать|каталог|расписание|лента|сообщество|войти|поиск[а-яё]*|профиль|друзья|анипасс\+?|главная|избранное|фильтр[а-яё]*|сортировка|назад|ещё|еще|показать ещё|рус|eng|jpn)$/i,
+];
+function pickNames(text) {
+  const seen = new Set(), names = [];
+  for (let line of text.split("\n")) {
+    line = line.replace(/^\s*(\d+[.)]|[-•*])\s+/, "").replace(/\s+/g, " ").trim();   // без нумерации и лишних пробелов
+    if (line.length < 2 || line.length > 100 || NOISE.some(re => re.test(line))) continue;
+    if (!seen.has(line.toLowerCase())) { seen.add(line.toLowerCase()); names.push(line); }
+  }
+  // на страницах сайтов под русским названием часто идёт оригинальное латиницей: если русских строк много, латиницу отбрасываем
+  const russian = names.filter(n => /[а-яё]/i.test(n));
+  return (russian.length >= 3 && russian.length * 3 >= names.length ? russian : names).slice(0, 200);
+}
 async function importNames() {
-  // убираем нумерацию и маркеры в начале строк, повторы и пустое
-  const names = [...new Set(listText.split("\n").map(line => line.replace(/^\s*(\d+[.)]|[-•*])\s*/, "").trim()).filter(Boolean))].slice(0, 200);
+  const names = pickNames(listText);
   if (!names.length) return status("Сначала вставь названия.");
   listBusy = true; listResult = { added: [], had: [], missing: [], total: names.length, done: 0 }; render();
   try {
@@ -523,7 +542,7 @@ async function importNames() {
 }
 function namesBlock() {
   const parts = [h2("📋 Добавить списком названий"),
-    hint("Вставь названия аниме, по одному в строке. Нумерацию убирать не нужно. Бот найдёт каждое в AniLibria и добавит в выбранную папку.")];
+    hint("Вставь названия аниме, по одному в строке. Можно вставить целиком текст страницы со списком (Ctrl+A, Ctrl+C): оценки, годы и кнопки отсеются сами. Бот найдёт каждое название в AniLibria и добавит в выбранную папку.")];
   const area = el("textarea", { placeholder: "Атака титанов\nМагическая битва\n…", value: listText, oninput: () => { listText = area.value; } });
   area.style.minHeight = "130px";
   parts.push(area, row(hint("В папку:"), select(listFolder, Object.entries(FOLDERS), v => { listFolder = v; })),
